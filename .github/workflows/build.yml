@@ -37,59 +37,42 @@ jobs:
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rust-src
           rustup default "$RUST_TOOLCHAIN"
 
-      - name: Add Rust Android targets
+      - name: Add Rust Android target (arm64 only)
         run: |
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          rustup target add aarch64-linux-android
 
       - name: Verify NDK toolchain exists
         run: |
           NDK_DIR="$ANDROID_HOME/ndk/$NDK_VERSION"
           echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
           ls "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/" | grep aarch64-linux-android26-clang
+          ls "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/aarch64-linux-android/asm/ioctl.h"
 
-      - name: Build ksud for arm64-v8a (primary target for Redmi 8 / olive)
+      - name: Build ksud for arm64-v8a (Redmi 8 / olive)
         working-directory: ReSukiSU/userspace/ksud
         run: |
           NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NDK_SYSROOT="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android26-clang"
           export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android26-clang++"
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android26-clang"
+          export KSU_LKM_BOOTSTRAP_CC="$NDK_BIN/aarch64-linux-android26-clang"
+
+          # bindgen runs host libclang; point it at the NDK headers, not /usr/include
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$NDK_SYSROOT -I$NDK_SYSROOT/usr/include -I$NDK_SYSROOT/usr/include/aarch64-linux-android --target=aarch64-linux-android26"
+
           cargo build --target aarch64-linux-android --release
 
-      - name: Build ksud for armeabi-v7a
-        working-directory: ReSukiSU/userspace/ksud
-        run: |
-          NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi26-clang"
-          export CXX_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi26-clang++"
-          export AR_armv7_linux_androideabi="$NDK_BIN/llvm-ar"
-          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi26-clang"
-          cargo build --target armv7-linux-androideabi --release
-
-      - name: Build ksud for x86_64
-        working-directory: ReSukiSU/userspace/ksud
-        run: |
-          NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_x86_64_linux_android="$NDK_BIN/x86_64-linux-android26-clang"
-          export CXX_x86_64_linux_android="$NDK_BIN/x86_64-linux-android26-clang++"
-          export AR_x86_64_linux_android="$NDK_BIN/llvm-ar"
-          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android26-clang"
-          cargo build --target x86_64-linux-android --release
-
-      - name: Place ksud binaries as libksud.so in jniLibs
+      - name: Place ksud binary as libksud.so in jniLibs
         working-directory: ReSukiSU
         run: |
           mkdir -p manager/app/src/main/jniLibs/arm64-v8a
-          mkdir -p manager/app/src/main/jniLibs/armeabi-v7a
-          mkdir -p manager/app/src/main/jniLibs/x86_64
           cp userspace/ksud/target/aarch64-linux-android/release/ksud \
              manager/app/src/main/jniLibs/arm64-v8a/libksud.so
-          cp userspace/ksud/target/armv7-linux-androideabi/release/ksud \
-             manager/app/src/main/jniLibs/armeabi-v7a/libksud.so
-          cp userspace/ksud/target/x86_64-linux-android/release/ksud \
-             manager/app/src/main/jniLibs/x86_64/libksud.so
-          echo "ksud binaries placed:"
           find manager/app/src/main/jniLibs -name "libksud.so"
 
       - name: Build manager APK
@@ -111,7 +94,7 @@ jobs:
         run: |
           AAPT="$ANDROID_HOME/build-tools/34.0.0/aapt"
           "$AAPT" dump badging "$APK_PATH" > /tmp/badging.txt
-          cat /tmp/badging.txt
+          grep -E "package:|native-code" /tmp/badging.txt
           grep -q "versionCode='35252'" /tmp/badging.txt || echo "::warning::versionCode differs from expected 35252"
 
       - name: Re-sign with own keystore
@@ -127,6 +110,7 @@ jobs:
           "$BT/apksigner" verify --print-certs manager-signed.apk
           sha256sum manager-signed.apk > manager-signed.apk.sha256
           cat manager-signed.apk.sha256
+          rm -f ks.jks
 
       - name: Upload result
         if: success()
